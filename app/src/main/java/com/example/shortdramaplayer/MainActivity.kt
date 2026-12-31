@@ -2,6 +2,7 @@ package com.example.shortdramaplayer
 
 import android.Manifest
 import android.app.PictureInPictureParams
+import android.content.ComponentName
 import android.content.ContentUris
 import android.content.Context
 import android.content.SharedPreferences
@@ -87,6 +88,12 @@ private val AccentChoices = listOf(
     "Emerald" to Color(0xFF00C853)
 )
 
+private val AppIconOptions = listOf(
+    "Neon Boy" to "com.example.shortdramaplayer.IconNeonBoy",
+    "Purple Play" to "com.example.shortdramaplayer.IconPurple",
+    "AMOLED Dark" to "com.example.shortdramaplayer.IconAmoled"
+)
+
 class MainActivity : ComponentActivity() {
     var onEnterPip: (() -> Unit)? = null
 
@@ -130,7 +137,6 @@ fun ShortDramaApp(activity: MainActivity) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("playback_prefs", Context.MODE_PRIVATE) }
 
-    // Theme & Personalization
     var themeMode by remember { mutableStateOf(prefs.getString("theme_mode", "Dark") ?: "Dark") }
     var accentIndex by remember { mutableIntStateOf(prefs.getInt("accent_idx", 0).coerceIn(0, AccentChoices.lastIndex)) }
     val accentColor = AccentChoices[accentIndex].second
@@ -148,7 +154,6 @@ fun ShortDramaApp(activity: MainActivity) {
     val textSecondary = if (themeMode == "Light") Color(0xFF606070) else Color(0xFFA0A0B8)
     val accentSoft = accentColor.copy(alpha = 0.18f)
 
-    // User & Settings
     var userName by remember { mutableStateOf(prefs.getString("user_name", "") ?: "") }
     var userEmail by remember { mutableStateOf(prefs.getString("user_email", "") ?: "") }
     var defaultSpeedIndex by remember { mutableIntStateOf(prefs.getInt("default_speed_idx", 1).coerceIn(0, SpeedOptions.lastIndex)) }
@@ -604,8 +609,16 @@ fun SettingsScreen(
     onClearHistory: () -> Unit,
     onBack: () -> Unit
 ) {
+    val ctx = LocalContext.current
     var showLoginDialog by remember { mutableStateOf(false) }
     var historyCleared by remember { mutableStateOf(false) }
+    var selectedIconIdx by remember {
+        mutableIntStateOf(
+            ctx.getSharedPreferences("playback_prefs", Context.MODE_PRIVATE)
+                .getInt("app_icon_idx", 0)
+                .coerceIn(0, AppIconOptions.lastIndex)
+        )
+    }
 
     val videoBytes = videos.sumOf { it.sizeBytes }
     val audioBytes = audios.sumOf { it.sizeBytes }
@@ -627,7 +640,6 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        // Account / Gmail Login
         SectionTitle("Account (Gmail Profile)", accentColor)
         Row(
             modifier = Modifier
@@ -659,8 +671,7 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(18.dp))
 
-        // Appearance / UI Mode
-        SectionTitle("UI Mode & Themes", accentColor)
+        SectionTitle("UI Mode, Themes & App Icon", accentColor)
         Column(
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(cardColor).padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -688,11 +699,19 @@ fun SettingsScreen(
                     }
                 }
             }
+            SettingRow("App Icon", AppIconOptions[selectedIconIdx].first, textPrimary, textSecondary, accentColor) {
+                val nextIdx = (selectedIconIdx + 1) % AppIconOptions.size
+                selectedIconIdx = nextIdx
+                ctx.getSharedPreferences("playback_prefs", Context.MODE_PRIVATE)
+                    .edit()
+                    .putInt("app_icon_idx", nextIdx)
+                    .apply()
+                switchAppIcon(ctx, AppIconOptions[nextIdx].second)
+            }
         }
 
         Spacer(modifier = Modifier.height(18.dp))
 
-        // Streaming Quality & Audio
         SectionTitle("Quality, Equalizer & Audio Boost", accentColor)
         Column(
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(cardColor).padding(14.dp),
@@ -725,7 +744,6 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(18.dp))
 
-        // Playback Preferences
         SectionTitle("Playback Preferences", accentColor)
         Column(
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(cardColor).padding(14.dp),
@@ -752,7 +770,6 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(18.dp))
 
-        // Storage Analyzer
         SectionTitle("Storage Analyzer", accentColor)
         Column(
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(cardColor).padding(14.dp),
@@ -915,7 +932,6 @@ fun VideoPlayerScreen(
     var scaleModeIdx by remember { mutableIntStateOf(0) }
     var aspectIdx by remember { mutableIntStateOf(0) }
 
-    // A-B Repeat
     var pointA by remember { mutableStateOf<Int?>(null) }
     var pointB by remember { mutableStateOf<Int?>(null) }
 
@@ -949,7 +965,6 @@ fun VideoPlayerScreen(
         }
     }
 
-    // A-B Repeat loop checker
     LaunchedEffect(pointA, pointB) {
         while (pointA != null && pointB != null && pointB!! > pointA!!) {
             val vv = videoViewRef
@@ -1158,7 +1173,6 @@ fun VideoPlayerScreen(
                         Icon(Icons.Default.PictureInPictureAlt, contentDescription = "PiP", tint = Color.White)
                     }
                 }
-                // Secondary customization row: Fit/Fill, Ratio, A-B Repeat, Rotate, Lock, Audio-Only
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1205,6 +1219,22 @@ fun VideoPlayerScreen(
                 }
             }
         }
+    }
+}
+
+private fun switchAppIcon(context: Context, targetAlias: String) {
+    val pm = context.packageManager
+    AppIconOptions.forEach { (_, aliasName) ->
+        val state = if (aliasName == targetAlias) {
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        } else {
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+        }
+        pm.setComponentEnabledSetting(
+            ComponentName(context.packageName, aliasName),
+            state,
+            PackageManager.DONT_KILL_APP
+        )
     }
 }
 
