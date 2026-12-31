@@ -25,13 +25,13 @@ import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Environment
 import android.provider.MediaStore
 import android.util.Rational
 import android.widget.MediaController
 import android.widget.Toast
 import android.widget.VideoView
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.IntentSenderRequest
@@ -131,6 +131,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         setContent {
             ShortDramaApp(activity = this)
         }
@@ -152,10 +153,11 @@ class MainActivity : ComponentActivity() {
     }
 
     fun setFullScreen(enabled: Boolean) {
+        WindowCompat.setDecorFitsSystemWindows(window, !enabled)
         val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         if (enabled) {
-            controller.systemBarsBehavior =
-                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller.hide(WindowInsetsCompat.Type.systemBars())
         } else {
             controller.show(WindowInsetsCompat.Type.systemBars())
@@ -240,6 +242,11 @@ fun ShortDramaApp(activity: MainActivity) {
             photos = loadPhotos(context)
         }
     }
+    LaunchedEffect(autoFullScreen, activeVideo) {
+        if (activeVideo == null) {
+            activity.setFullScreen(autoFullScreen)
+        }
+    }
     DisposableEffect(Unit) {
         onDispose {
             audioPlayer?.release()
@@ -280,6 +287,29 @@ fun ShortDramaApp(activity: MainActivity) {
         )
     ) {
         Surface(modifier = Modifier.fillMaxSize(), color = bgColor) {
+            BackHandler(
+                enabled = activeVideo != null ||
+                    activePhoto != null ||
+                    showDuplicates ||
+                    showSettings ||
+                    showUrlDialog ||
+                    selectedTab != 0
+            ) {
+                when {
+                    showUrlDialog -> showUrlDialog = false
+                    activeVideo != null -> {
+                        activity.setFullScreen(autoFullScreen)
+                        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                        activity.onEnterPip = null
+                        activeVideo = null
+                    }
+                    activePhoto != null -> activePhoto = null
+                    showDuplicates -> showDuplicates = false
+                    showSettings -> showSettings = false
+                    selectedTab != 0 -> selectedTab = 0
+                }
+            }
+
             activeVideo?.let { video ->
                 VideoPlayerScreen(
                     video = video,
@@ -293,12 +323,12 @@ fun ShortDramaApp(activity: MainActivity) {
                     audioBoostPct = audioBoostPct,
                     onSwitchToAudioOnly = { item ->
                         activeVideo = null
-                        activity.setFullScreen(false)
+                        activity.setFullScreen(autoFullScreen)
                         activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                         playAudioItem(item.copy(isAudio = true))
                     },
                     onClose = {
-                        activity.setFullScreen(false)
+                        activity.setFullScreen(autoFullScreen)
                         activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                         activity.onEnterPip = null
                         activeVideo = null
@@ -749,9 +779,9 @@ private fun PhotoEditorScreen(
 
     var baseBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var brightness by remember { mutableFloatStateOf(0f) }      // -60..60
-    var contrast by remember { mutableFloatStateOf(1f) }        // 0.6..1.8
-    var saturation by remember { mutableFloatStateOf(1f) }      // 0..2
+    var brightness by remember { mutableFloatStateOf(0f) }
+    var contrast by remember { mutableFloatStateOf(1f) }
+    var saturation by remember { mutableFloatStateOf(1f) }
     var rotationDeg by remember { mutableFloatStateOf(0f) }
     var showFolderDialog by remember { mutableStateOf(false) }
     var pendingMove by remember { mutableStateOf(false) }
@@ -840,7 +870,6 @@ private fun PhotoEditorScreen(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = {
-                        // One-tap Smart Auto-Enhance
                         brightness = 14f
                         contrast = 1.18f
                         saturation = 1.25f
@@ -1419,7 +1448,6 @@ fun VideoPlayerScreen(
             videoViewRef?.let { vv ->
                 prefs.edit().putInt("pos_${video.id}", vv.currentPosition).apply()
             }
-            activity.setFullScreen(false)
             val lp = activity.window.attributes
             lp.screenBrightness = -1f
             activity.window.attributes = lp
