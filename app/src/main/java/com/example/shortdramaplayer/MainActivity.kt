@@ -229,7 +229,9 @@ fun ShortDramaApp(activity: MainActivity) {
 
     var activeVideo by remember { mutableStateOf<MediaItem?>(null) }
     var activeAudio by remember { mutableStateOf<MediaItem?>(null) }
+    var selectedFolder by remember { mutableStateOf<String?>(null) }
     var activePhoto by remember { mutableStateOf<PhotoItem?>(null) }
+    var editingPhoto by remember { mutableStateOf<PhotoItem?>(null) }
     var showDuplicates by remember { mutableStateOf(false) }
     var audioPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     var isAudioPlaying by remember { mutableStateOf(false) }
@@ -242,8 +244,8 @@ fun ShortDramaApp(activity: MainActivity) {
             photos = loadPhotos(context)
         }
     }
-    LaunchedEffect(autoFullScreen, activeVideo) {
-        if (activeVideo == null) {
+    LaunchedEffect(autoFullScreen, activeVideo, activePhoto) {
+        if (activeVideo == null && activePhoto == null) {
             activity.setFullScreen(autoFullScreen)
         }
     }
@@ -289,7 +291,9 @@ fun ShortDramaApp(activity: MainActivity) {
         Surface(modifier = Modifier.fillMaxSize(), color = bgColor) {
             BackHandler(
                 enabled = activeVideo != null ||
+                    editingPhoto != null ||
                     activePhoto != null ||
+                    selectedFolder != null ||
                     showDuplicates ||
                     showSettings ||
                     showUrlDialog ||
@@ -303,7 +307,9 @@ fun ShortDramaApp(activity: MainActivity) {
                         activity.onEnterPip = null
                         activeVideo = null
                     }
+                    editingPhoto != null -> editingPhoto = null
                     activePhoto != null -> activePhoto = null
+                    selectedFolder != null -> selectedFolder = null
                     showDuplicates -> showDuplicates = false
                     showSettings -> showSettings = false
                     selectedTab != 0 -> selectedTab = 0
@@ -337,7 +343,7 @@ fun ShortDramaApp(activity: MainActivity) {
                 return@Surface
             }
 
-            activePhoto?.let { photo ->
+            editingPhoto?.let { photo ->
                 PhotoEditorScreen(
                     photo = photo,
                     bgColor = bgColor,
@@ -345,6 +351,25 @@ fun ShortDramaApp(activity: MainActivity) {
                     textPrimary = textPrimary,
                     textSecondary = textSecondary,
                     accentColor = accentColor,
+                    onChanged = {
+                        refreshPhotos()
+                        editingPhoto = null
+                        activePhoto = null
+                    },
+                    onBack = { editingPhoto = null }
+                )
+                return@Surface
+            }
+
+            activePhoto?.let { photo ->
+                PhotoViewerScreen(
+                    photo = photo,
+                    activity = activity,
+                    cardColor = cardColor,
+                    textPrimary = textPrimary,
+                    textSecondary = textSecondary,
+                    accentColor = accentColor,
+                    onEdit = { editingPhoto = photo },
                     onChanged = {
                         refreshPhotos()
                         activePhoto = null
@@ -492,7 +517,7 @@ fun ShortDramaApp(activity: MainActivity) {
                                 text = when (selectedTab) {
                                     1 -> "Music Library"
                                     2 -> "Short Dramas"
-                                    3 -> "Gallery & AI Studio"
+                                    3 -> "Gallery"
                                     else -> "Local Videos"
                                 },
                                 color = textPrimary,
@@ -526,7 +551,7 @@ fun ShortDramaApp(activity: MainActivity) {
                             Text(
                                 when (selectedTab) {
                                     1 -> "Search songs..."
-                                    3 -> "Search photos..."
+                                    3 -> "Search photos or folders..."
                                     else -> "Search videos..."
                                 },
                                 color = textSecondary
@@ -609,36 +634,112 @@ fun ShortDramaApp(activity: MainActivity) {
                             ) { Text("Grant Media Permission") }
                         }
                     } else if (selectedTab == 3) {
-                        val filteredPhotos = photos.filter {
-                            it.name.contains(searchQuery, ignoreCase = true) ||
-                                it.bucketName.contains(searchQuery, ignoreCase = true)
+                        val folders = remember(photos) {
+                            photos.groupBy { it.bucketName.ifBlank { "Other" } }
+                                .toList()
+                                .sortedByDescending { it.second.size }
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("${filteredPhotos.size} photos", color = textSecondary, fontSize = 12.sp)
-                            TextButton(onClick = { showDuplicates = true }) {
-                                Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp), tint = accentColor)
-                                Spacer(Modifier.width(6.dp))
-                                Text("Find Duplicates", color = accentColor, fontSize = 12.sp)
+
+                        if (selectedFolder == null && searchQuery.isBlank()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("${folders.size} folders • ${photos.size} photos", color = textSecondary, fontSize = 12.sp)
+                                TextButton(onClick = { showDuplicates = true }) {
+                                    Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp), tint = accentColor)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Find Duplicates", color = accentColor, fontSize = 12.sp)
+                                }
                             }
-                        }
-                        if (filteredPhotos.isEmpty()) {
-                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text("No photos found", color = textSecondary)
+                            if (folders.isEmpty()) {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text("No photo folders found", color = textSecondary)
+                                }
+                            } else {
+                                LazyVerticalGrid(
+                                    columns = GridCells.Fixed(2),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    contentPadding = PaddingValues(bottom = 16.dp)
+                                ) {
+                                    items(folders, key = { it.first }) { (folderName, itemsInFolder) ->
+                                        Column(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(cardColor)
+                                                .clickable { selectedFolder = folderName }
+                                                .padding(8.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .aspectRatio(1f)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                            ) {
+                                                PhotoGridTile(
+                                                    photo = itemsInFolder.first(),
+                                                    cardColor = cardColor,
+                                                    onClick = { selectedFolder = folderName }
+                                                )
+                                            }
+                                            Spacer(Modifier.height(6.dp))
+                                            Text(
+                                                folderName,
+                                                color = textPrimary,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                "${itemsInFolder.size} photos",
+                                                color = textSecondary,
+                                                fontSize = 12.sp
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         } else {
-                            LazyVerticalGrid(
-                                columns = GridCells.Fixed(3),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                contentPadding = PaddingValues(bottom = 16.dp)
+                            val folderPhotos = photos.filter { p ->
+                                (selectedFolder == null || p.bucketName.ifBlank { "Other" } == selectedFolder) &&
+                                    (searchQuery.isBlank() || p.name.contains(searchQuery, ignoreCase = true) || p.bucketName.contains(searchQuery, ignoreCase = true))
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                items(filteredPhotos, key = { it.id }) { photo ->
-                                    PhotoGridTile(photo = photo, cardColor = cardColor) {
-                                        activePhoto = photo
+                                if (selectedFolder != null) {
+                                    IconButton(onClick = { selectedFolder = null }) {
+                                        Icon(Icons.Default.ArrowBack, contentDescription = "Back to folders", tint = textPrimary)
+                                    }
+                                }
+                                Text(
+                                    text = selectedFolder ?: "Search Results",
+                                    color = textPrimary,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text("${folderPhotos.size}", color = textSecondary, fontSize = 12.sp)
+                            }
+                            if (folderPhotos.isEmpty()) {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text("No photos in this folder", color = textSecondary)
+                                }
+                            } else {
+                                LazyVerticalGrid(
+                                    columns = GridCells.Fixed(3),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    contentPadding = PaddingValues(bottom = 16.dp)
+                                ) {
+                                    items(folderPhotos, key = { it.id }) { photo ->
+                                        PhotoGridTile(photo = photo, cardColor = cardColor) {
+                                            activePhoto = photo
+                                        }
                                     }
                                 }
                             }
@@ -764,6 +865,208 @@ private fun PhotoGridTile(photo: PhotoItem, cardColor: Color, onClick: () -> Uni
 }
 
 @Composable
+private fun PhotoViewerScreen(
+    photo: PhotoItem,
+    activity: MainActivity,
+    cardColor: Color,
+    textPrimary: Color,
+    textSecondary: Color,
+    accentColor: Color,
+    onEdit: () -> Unit,
+    onChanged: () -> Unit,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var fullBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var showChrome by remember { mutableStateOf(false) }
+    var menuExpanded by remember { mutableStateOf(false) }
+    var showFolderDialog by remember { mutableStateOf(false) }
+    var pendingMove by remember { mutableStateOf(false) }
+
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offsetX by remember { mutableFloatStateOf(0f) }
+    var offsetY by remember { mutableFloatStateOf(0f) }
+
+    val deleteLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { res ->
+        if (res.resultCode == Activity.RESULT_OK) {
+            Toast.makeText(context, "Photo deleted", Toast.LENGTH_SHORT).show()
+            onChanged()
+        }
+    }
+
+    LaunchedEffect(photo.uri) {
+        fullBitmap = withContext(Dispatchers.IO) { loadScaledBitmap(context, photo.uri, 2048) }
+    }
+
+    DisposableEffect(Unit) {
+        activity.setFullScreen(true)
+        onDispose { activity.setFullScreen(false) }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onTap = { showChrome = !showChrome },
+                    onDoubleTap = {
+                        if (scale > 1f) {
+                            scale = 1f; offsetX = 0f; offsetY = 0f
+                        } else {
+                            scale = 2.5f
+                        }
+                    }
+                )
+            }
+            .pointerInput(Unit) {
+                detectTransformGestures { _, pan, zoom, _ ->
+                    val newScale = (scale * zoom).coerceIn(1f, 5f)
+                    scale = newScale
+                    if (newScale > 1f) {
+                        offsetX += pan.x
+                        offsetY += pan.y
+                    } else {
+                        offsetX = 0f
+                        offsetY = 0f
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        val bmp = fullBitmap
+        if (bmp != null) {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = photo.name,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer(
+                        scaleX = scale,
+                        scaleY = scale,
+                        translationX = offsetX,
+                        translationY = offsetY
+                    )
+            )
+        } else {
+            CircularProgressIndicator(color = accentColor)
+        }
+
+        if (showChrome) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .background(Color.Black.copy(alpha = 0.65f))
+                    .padding(horizontal = 6.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White)
+                }
+                Text(
+                    photo.name,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                    fontSize = 15.sp
+                )
+                Box {
+                    IconButton(onClick = { menuExpanded = true }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "Options", tint = Color.White)
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                        modifier = Modifier.background(cardColor)
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Edit / AI Enhance", color = textPrimary) },
+                            leadingIcon = { Icon(Icons.Default.AutoFixHigh, contentDescription = null, tint = accentColor) },
+                            onClick = { menuExpanded = false; onEdit() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Copy to folder", color = textPrimary) },
+                            leadingIcon = { Icon(Icons.Default.FileCopy, contentDescription = null, tint = textPrimary) },
+                            onClick = { menuExpanded = false; pendingMove = false; showFolderDialog = true }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Move to folder", color = textPrimary) },
+                            leadingIcon = { Icon(Icons.Default.DriveFileMove, contentDescription = null, tint = textPrimary) },
+                            onClick = { menuExpanded = false; pendingMove = true; showFolderDialog = true }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Delete", color = Color(0xFFFF5252)) },
+                            leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = Color(0xFFFF5252)) },
+                            onClick = {
+                                menuExpanded = false
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                    val pi = MediaStore.createDeleteRequest(context.contentResolver, listOf(photo.uri))
+                                    deleteLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+                                } else {
+                                    context.contentResolver.delete(photo.uri, null, null)
+                                    Toast.makeText(context, "Photo deleted", Toast.LENGTH_SHORT).show()
+                                    onChanged()
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showFolderDialog) {
+        AlertDialog(
+            onDismissRequest = { showFolderDialog = false },
+            containerColor = cardColor,
+            title = { Text(if (pendingMove) "Move photo to..." else "Copy photo to...", color = textPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GalleryFolders.forEach { folder ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.Black.copy(alpha = 0.25f))
+                                .clickable {
+                                    showFolderDialog = false
+                                    scope.launch {
+                                        val ok = withContext(Dispatchers.IO) {
+                                            copyOrMovePhoto(context, photo, folder, move = pendingMove)
+                                        }
+                                        Toast.makeText(
+                                            context,
+                                            if (ok) "${if (pendingMove) "Moved" else "Copied"} to $folder" else "Operation failed",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                        if (ok) onChanged()
+                                    }
+                                }
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Folder, contentDescription = null, tint = accentColor)
+                            Spacer(Modifier.width(10.dp))
+                            Text(folder, color = textPrimary, fontSize = 14.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showFolderDialog = false }) { Text("Cancel", color = textSecondary) }
+            }
+        )
+    }
+}
+
+@Composable
 private fun PhotoEditorScreen(
     photo: PhotoItem,
     bgColor: Color,
@@ -783,17 +1086,6 @@ private fun PhotoEditorScreen(
     var contrast by remember { mutableFloatStateOf(1f) }
     var saturation by remember { mutableFloatStateOf(1f) }
     var rotationDeg by remember { mutableFloatStateOf(0f) }
-    var showFolderDialog by remember { mutableStateOf(false) }
-    var pendingMove by remember { mutableStateOf(false) }
-
-    val deleteLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartIntentSenderForResult()
-    ) { res ->
-        if (res.resultCode == Activity.RESULT_OK) {
-            Toast.makeText(context, "Photo deleted", Toast.LENGTH_SHORT).show()
-            onChanged()
-        }
-    }
 
     LaunchedEffect(photo.uri) {
         baseBitmap = withContext(Dispatchers.IO) { loadScaledBitmap(context, photo.uri, 1280) }
@@ -823,24 +1115,6 @@ private fun PhotoEditorScreen(
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold
             )
-            IconButton(onClick = {
-                pendingMove = false
-                showFolderDialog = true
-            }) { Icon(Icons.Default.FileCopy, contentDescription = "Copy", tint = textPrimary) }
-            IconButton(onClick = {
-                pendingMove = true
-                showFolderDialog = true
-            }) { Icon(Icons.Default.DriveFileMove, contentDescription = "Move", tint = textPrimary) }
-            IconButton(onClick = {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    val pi = MediaStore.createDeleteRequest(context.contentResolver, listOf(photo.uri))
-                    deleteLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
-                } else {
-                    context.contentResolver.delete(photo.uri, null, null)
-                    Toast.makeText(context, "Photo deleted", Toast.LENGTH_SHORT).show()
-                    onChanged()
-                }
-            }) { Icon(Icons.Default.Delete, contentDescription = "Delete", tint = Color(0xFFFF5252)) }
         }
 
         Box(
@@ -923,49 +1197,6 @@ private fun PhotoEditorScreen(
                 TextButton(onClick = { brightness = -10f; contrast = 1.35f; saturation = 0.85f }) { Text("Drama", color = textPrimary, fontSize = 12.sp) }
             }
         }
-    }
-
-    if (showFolderDialog) {
-        AlertDialog(
-            onDismissRequest = { showFolderDialog = false },
-            containerColor = cardColor,
-            title = { Text(if (pendingMove) "Move photo to..." else "Copy photo to...", color = textPrimary) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    GalleryFolders.forEach { folder ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(bgColor)
-                                .clickable {
-                                    showFolderDialog = false
-                                    scope.launch {
-                                        val ok = withContext(Dispatchers.IO) {
-                                            copyOrMovePhoto(context, photo, folder, move = pendingMove)
-                                        }
-                                        Toast.makeText(
-                                            context,
-                                            if (ok) "${if (pendingMove) "Moved" else "Copied"} to $folder" else "Operation failed",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                        if (ok) onChanged()
-                                    }
-                                }
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Default.Folder, contentDescription = null, tint = accentColor)
-                            Spacer(Modifier.width(10.dp))
-                            Text(folder, color = textPrimary, fontSize = 14.sp)
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showFolderDialog = false }) { Text("Cancel", color = textSecondary) }
-            }
-        )
     }
 }
 
