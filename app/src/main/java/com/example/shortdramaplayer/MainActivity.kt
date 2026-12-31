@@ -1,13 +1,22 @@
 package com.example.shortdramaplayer
 
 import android.Manifest
+import android.app.Activity
 import android.app.PictureInPictureParams
 import android.content.ComponentName
 import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Matrix
+import android.graphics.Paint
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.PlaybackParams
@@ -16,14 +25,18 @@ import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.provider.MediaStore
 import android.util.Rational
 import android.widget.MediaController
+import android.widget.Toast
 import android.widget.VideoView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -31,6 +44,9 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -44,8 +60,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,7 +74,11 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
@@ -71,6 +93,14 @@ data class MediaItem(
     val isAudio: Boolean = false,
     val isPortrait: Boolean = false,
     val isUrl: Boolean = false
+)
+
+data class PhotoItem(
+    val id: Long,
+    val name: String,
+    val uri: Uri,
+    val sizeBytes: Long,
+    val bucketName: String
 )
 
 private val SpeedOptions = listOf(0.5f, 1.0f, 1.25f, 1.5f, 2.0f)
@@ -93,6 +123,8 @@ private val AppIconOptions = listOf(
     "Purple Play" to "com.example.shortdramaplayer.IconPurple",
     "AMOLED Dark" to "com.example.shortdramaplayer.IconAmoled"
 )
+
+private val GalleryFolders = listOf("Pictures/ShortDramaPlayer", "DCIM/Camera", "Pictures/Edited", "Download")
 
 class MainActivity : ComponentActivity() {
     var onEnterPip: (() -> Unit)? = null
@@ -136,6 +168,7 @@ class MainActivity : ComponentActivity() {
 fun ShortDramaApp(activity: MainActivity) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("playback_prefs", Context.MODE_PRIVATE) }
+    val scope = rememberCoroutineScope()
 
     var themeMode by remember { mutableStateOf(prefs.getString("theme_mode", "Dark") ?: "Dark") }
     var accentIndex by remember { mutableIntStateOf(prefs.getInt("accent_idx", 0).coerceIn(0, AccentChoices.lastIndex)) }
@@ -166,7 +199,11 @@ fun ShortDramaApp(activity: MainActivity) {
 
     val permissions = remember {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            arrayOf(Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_AUDIO)
+            arrayOf(
+                Manifest.permission.READ_MEDIA_VIDEO,
+                Manifest.permission.READ_MEDIA_AUDIO,
+                Manifest.permission.READ_MEDIA_IMAGES
+            )
         } else {
             arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
@@ -182,6 +219,7 @@ fun ShortDramaApp(activity: MainActivity) {
 
     var videos by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var audios by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    var photos by remember { mutableStateOf<List<PhotoItem>>(emptyList()) }
     var selectedTab by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
     var showSettings by remember { mutableStateOf(false) }
@@ -189,6 +227,8 @@ fun ShortDramaApp(activity: MainActivity) {
 
     var activeVideo by remember { mutableStateOf<MediaItem?>(null) }
     var activeAudio by remember { mutableStateOf<MediaItem?>(null) }
+    var activePhoto by remember { mutableStateOf<PhotoItem?>(null) }
+    var showDuplicates by remember { mutableStateOf(false) }
     var audioPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     var isAudioPlaying by remember { mutableStateOf(false) }
 
@@ -197,12 +237,19 @@ fun ShortDramaApp(activity: MainActivity) {
         if (hasPermission) {
             videos = loadVideos(context)
             audios = loadAudios(context)
+            photos = loadPhotos(context)
         }
     }
     DisposableEffect(Unit) {
         onDispose {
             audioPlayer?.release()
             audioPlayer = null
+        }
+    }
+
+    fun refreshPhotos() {
+        scope.launch {
+            photos = withContext(Dispatchers.IO) { loadPhotos(context) }
         }
     }
 
@@ -256,6 +303,37 @@ fun ShortDramaApp(activity: MainActivity) {
                         activity.onEnterPip = null
                         activeVideo = null
                     }
+                )
+                return@Surface
+            }
+
+            activePhoto?.let { photo ->
+                PhotoEditorScreen(
+                    photo = photo,
+                    bgColor = bgColor,
+                    cardColor = cardColor,
+                    textPrimary = textPrimary,
+                    textSecondary = textSecondary,
+                    accentColor = accentColor,
+                    onChanged = {
+                        refreshPhotos()
+                        activePhoto = null
+                    },
+                    onBack = { activePhoto = null }
+                )
+                return@Surface
+            }
+
+            if (showDuplicates) {
+                DuplicateFinderScreen(
+                    photos = photos,
+                    bgColor = bgColor,
+                    cardColor = cardColor,
+                    textPrimary = textPrimary,
+                    textSecondary = textSecondary,
+                    accentColor = accentColor,
+                    onDeleted = { refreshPhotos() },
+                    onBack = { showDuplicates = false }
                 )
                 return@Surface
             }
@@ -359,6 +437,12 @@ fun ShortDramaApp(activity: MainActivity) {
                             icon = { Icon(Icons.Default.PhoneAndroid, contentDescription = "Dramas") },
                             label = { Text("Dramas") }
                         )
+                        NavigationBarItem(
+                            selected = selectedTab == 3,
+                            onClick = { selectedTab = 3 },
+                            icon = { Icon(Icons.Default.PhotoLibrary, contentDescription = "Gallery") },
+                            label = { Text("Gallery") }
+                        )
                     }
                 }
             ) { padding ->
@@ -378,6 +462,7 @@ fun ShortDramaApp(activity: MainActivity) {
                                 text = when (selectedTab) {
                                     1 -> "Music Library"
                                     2 -> "Short Dramas"
+                                    3 -> "Gallery & AI Studio"
                                     else -> "Local Videos"
                                 },
                                 color = textPrimary,
@@ -388,8 +473,14 @@ fun ShortDramaApp(activity: MainActivity) {
                                 Text("Hi, $userName", color = accentColor, fontSize = 12.sp)
                             }
                         }
-                        IconButton(onClick = { showUrlDialog = true }) {
-                            Icon(Icons.Default.Link, contentDescription = "Play URL", tint = accentColor)
+                        if (selectedTab == 3) {
+                            IconButton(onClick = { showDuplicates = true }) {
+                                Icon(Icons.Default.FilterNone, contentDescription = "Duplicate Finder", tint = accentColor)
+                            }
+                        } else {
+                            IconButton(onClick = { showUrlDialog = true }) {
+                                Icon(Icons.Default.Link, contentDescription = "Play URL", tint = accentColor)
+                            }
                         }
                         IconButton(onClick = { showSettings = true }) {
                             Icon(Icons.Default.Settings, contentDescription = "Settings", tint = textPrimary)
@@ -403,7 +494,11 @@ fun ShortDramaApp(activity: MainActivity) {
                         onValueChange = { searchQuery = it },
                         placeholder = {
                             Text(
-                                if (selectedTab == 1) "Search songs..." else "Search videos...",
+                                when (selectedTab) {
+                                    1 -> "Search songs..."
+                                    3 -> "Search photos..."
+                                    else -> "Search videos..."
+                                },
                                 color = textSecondary
                             )
                         },
@@ -482,6 +577,41 @@ fun ShortDramaApp(activity: MainActivity) {
                                 onClick = { launcher.launch(permissions) },
                                 colors = ButtonDefaults.buttonColors(containerColor = accentColor)
                             ) { Text("Grant Media Permission") }
+                        }
+                    } else if (selectedTab == 3) {
+                        val filteredPhotos = photos.filter {
+                            it.name.contains(searchQuery, ignoreCase = true) ||
+                                it.bucketName.contains(searchQuery, ignoreCase = true)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("${filteredPhotos.size} photos", color = textSecondary, fontSize = 12.sp)
+                            TextButton(onClick = { showDuplicates = true }) {
+                                Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp), tint = accentColor)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Find Duplicates", color = accentColor, fontSize = 12.sp)
+                            }
+                        }
+                        if (filteredPhotos.isEmpty()) {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text("No photos found", color = textSecondary)
+                            }
+                        } else {
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(3),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                contentPadding = PaddingValues(bottom = 16.dp)
+                            ) {
+                                items(filteredPhotos, key = { it.id }) { photo ->
+                                    PhotoGridTile(photo = photo, cardColor = cardColor) {
+                                        activePhoto = photo
+                                    }
+                                }
+                            }
                         }
                     } else {
                         val baseList = when (selectedTab) {
@@ -569,6 +699,338 @@ fun ShortDramaApp(activity: MainActivity) {
                         }
                     }
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhotoGridTile(photo: PhotoItem, cardColor: Color, onClick: () -> Unit) {
+    val context = LocalContext.current
+    var thumb by remember(photo.id) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(photo.id) {
+        thumb = withContext(Dispatchers.IO) { loadScaledBitmap(context, photo.uri, 320) }
+    }
+    Box(
+        modifier = Modifier
+            .aspectRatio(1f)
+            .clip(RoundedCornerShape(10.dp))
+            .background(cardColor)
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        val bmp = thumb
+        if (bmp != null) {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = photo.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Icon(Icons.Default.Image, contentDescription = null, tint = Color.Gray)
+        }
+    }
+}
+
+@Composable
+private fun PhotoEditorScreen(
+    photo: PhotoItem,
+    bgColor: Color,
+    cardColor: Color,
+    textPrimary: Color,
+    textSecondary: Color,
+    accentColor: Color,
+    onChanged: () -> Unit,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var baseBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var brightness by remember { mutableFloatStateOf(0f) }      // -60..60
+    var contrast by remember { mutableFloatStateOf(1f) }        // 0.6..1.8
+    var saturation by remember { mutableFloatStateOf(1f) }      // 0..2
+    var rotationDeg by remember { mutableFloatStateOf(0f) }
+    var showFolderDialog by remember { mutableStateOf(false) }
+    var pendingMove by remember { mutableStateOf(false) }
+
+    val deleteLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { res ->
+        if (res.resultCode == Activity.RESULT_OK) {
+            Toast.makeText(context, "Photo deleted", Toast.LENGTH_SHORT).show()
+            onChanged()
+        }
+    }
+
+    LaunchedEffect(photo.uri) {
+        baseBitmap = withContext(Dispatchers.IO) { loadScaledBitmap(context, photo.uri, 1280) }
+    }
+
+    LaunchedEffect(baseBitmap, brightness, contrast, saturation, rotationDeg) {
+        val src = baseBitmap ?: return@LaunchedEffect
+        previewBitmap = withContext(Dispatchers.Default) {
+            applyBitmapAdjustments(src, brightness, contrast, saturation, rotationDeg)
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize().background(bgColor)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = textPrimary)
+            }
+            Text(
+                photo.name,
+                color = textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            IconButton(onClick = {
+                pendingMove = false
+                showFolderDialog = true
+            }) { Icon(Icons.Default.FileCopy, contentDescription = "Copy", tint = textPrimary) }
+            IconButton(onClick = {
+                pendingMove = true
+                showFolderDialog = true
+            }) { Icon(Icons.Default.DriveFileMove, contentDescription = "Move", tint = textPrimary) }
+            IconButton(onClick = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val pi = MediaStore.createDeleteRequest(context.contentResolver, listOf(photo.uri))
+                    deleteLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+                } else {
+                    context.contentResolver.delete(photo.uri, null, null)
+                    Toast.makeText(context, "Photo deleted", Toast.LENGTH_SHORT).show()
+                    onChanged()
+                }
+            }) { Icon(Icons.Default.Delete, contentDescription = "Delete", tint = Color(0xFFFF5252)) }
+        }
+
+        Box(
+            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            val bmp = previewBitmap
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = photo.name,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(14.dp))
+                )
+            } else {
+                CircularProgressIndicator(color = accentColor)
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(cardColor)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        // One-tap Smart Auto-Enhance
+                        brightness = 14f
+                        contrast = 1.18f
+                        saturation = 1.25f
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("AI Enhance", fontSize = 12.sp)
+                }
+                OutlinedButton(
+                    onClick = { rotationDeg = (rotationDeg + 90f) % 360f },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.RotateRight, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Rotate", fontSize = 12.sp)
+                }
+                Button(
+                    onClick = {
+                        val out = previewBitmap ?: return@Button
+                        scope.launch {
+                            val ok = withContext(Dispatchers.IO) {
+                                saveBitmapToGallery(context, out, "edited_${System.currentTimeMillis()}.jpg", "Pictures/Edited")
+                            }
+                            Toast.makeText(context, if (ok) "Saved to Pictures/Edited" else "Save failed", Toast.LENGTH_SHORT).show()
+                            if (ok) onChanged()
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) { Text("Save", fontSize = 12.sp) }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Bright", color = textSecondary, fontSize = 11.sp, modifier = Modifier.width(50.dp))
+                Slider(value = brightness, onValueChange = { brightness = it }, valueRange = -60f..60f, modifier = Modifier.weight(1f))
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Contrast", color = textSecondary, fontSize = 11.sp, modifier = Modifier.width(50.dp))
+                Slider(value = contrast, onValueChange = { contrast = it }, valueRange = 0.6f..1.8f, modifier = Modifier.weight(1f))
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Color", color = textSecondary, fontSize = 11.sp, modifier = Modifier.width(50.dp))
+                Slider(value = saturation, onValueChange = { saturation = it }, valueRange = 0f..2f, modifier = Modifier.weight(1f))
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                TextButton(onClick = { brightness = 0f; contrast = 1f; saturation = 1f; rotationDeg = 0f }) { Text("Reset", color = textSecondary, fontSize = 12.sp) }
+                TextButton(onClick = { brightness = 0f; contrast = 1.25f; saturation = 0f }) { Text("B&W", color = textPrimary, fontSize = 12.sp) }
+                TextButton(onClick = { brightness = 10f; contrast = 1.1f; saturation = 1.5f }) { Text("Vivid", color = accentColor, fontSize = 12.sp) }
+                TextButton(onClick = { brightness = -10f; contrast = 1.35f; saturation = 0.85f }) { Text("Drama", color = textPrimary, fontSize = 12.sp) }
+            }
+        }
+    }
+
+    if (showFolderDialog) {
+        AlertDialog(
+            onDismissRequest = { showFolderDialog = false },
+            containerColor = cardColor,
+            title = { Text(if (pendingMove) "Move photo to..." else "Copy photo to...", color = textPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GalleryFolders.forEach { folder ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(bgColor)
+                                .clickable {
+                                    showFolderDialog = false
+                                    scope.launch {
+                                        val ok = withContext(Dispatchers.IO) {
+                                            copyOrMovePhoto(context, photo, folder, move = pendingMove)
+                                        }
+                                        Toast.makeText(
+                                            context,
+                                            if (ok) "${if (pendingMove) "Moved" else "Copied"} to $folder" else "Operation failed",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                        if (ok) onChanged()
+                                    }
+                                }
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Folder, contentDescription = null, tint = accentColor)
+                            Spacer(Modifier.width(10.dp))
+                            Text(folder, color = textPrimary, fontSize = 14.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showFolderDialog = false }) { Text("Cancel", color = textSecondary) }
+            }
+        )
+    }
+}
+
+@Composable
+private fun DuplicateFinderScreen(
+    photos: List<PhotoItem>,
+    bgColor: Color,
+    cardColor: Color,
+    textPrimary: Color,
+    textSecondary: Color,
+    accentColor: Color,
+    onDeleted: () -> Unit,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    var scanning by remember { mutableStateOf(true) }
+    var duplicateGroups by remember { mutableStateOf<List<List<PhotoItem>>>(emptyList()) }
+
+    val deleteLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { res ->
+        if (res.resultCode == Activity.RESULT_OK) {
+            Toast.makeText(context, "Duplicates deleted", Toast.LENGTH_SHORT).show()
+            onDeleted()
+            onBack()
+        }
+    }
+
+    LaunchedEffect(photos) {
+        scanning = true
+        duplicateGroups = withContext(Dispatchers.IO) { findExactDuplicates(context, photos) }
+        scanning = false
+    }
+
+    Column(modifier = Modifier.fillMaxSize().background(bgColor).padding(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = textPrimary)
+            }
+            Text("Duplicate Image Finder", color = textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(12.dp))
+        when {
+            scanning -> {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator(color = accentColor)
+                        Spacer(Modifier.height(10.dp))
+                        Text("Scanning ${photos.size} photos by file hash...", color = textSecondary)
+                    }
+                }
+            }
+            duplicateGroups.isEmpty() -> {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("No exact duplicate images found!", color = textSecondary)
+                }
+            }
+            else -> {
+                val extras = duplicateGroups.flatMap { it.drop(1) }
+                Button(
+                    onClick = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            val pi = MediaStore.createDeleteRequest(context.contentResolver, extras.map { it.uri })
+                            deleteLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+                        } else {
+                            extras.forEach { context.contentResolver.delete(it.uri, null, null) }
+                            Toast.makeText(context, "Deleted ${extras.size} duplicates", Toast.LENGTH_SHORT).show()
+                            onDeleted()
+                            onBack()
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF5252)),
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Delete ${extras.size} Extra Copies") }
+                Spacer(Modifier.height(12.dp))
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(duplicateGroups) { group ->
+                        Column(
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(cardColor).padding(12.dp)
+                        ) {
+                            Text("${group.size} copies  •  ${formatSize(group.first().sizeBytes)} each", color = accentColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(6.dp))
+                            group.forEachIndexed { idx, p ->
+                                Text(
+                                    "${if (idx == 0) "Keep" else "Duplicate"}: ${p.bucketName}/${p.name}",
+                                    color = if (idx == 0) textPrimary else textSecondary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1333,6 +1795,145 @@ private fun loadAudios(context: Context): List<MediaItem> {
         }
     }
     return list
+}
+
+private fun loadPhotos(context: Context): List<PhotoItem> {
+    val list = mutableListOf<PhotoItem>()
+    val projection = arrayOf(
+        MediaStore.Images.Media._ID,
+        MediaStore.Images.Media.DISPLAY_NAME,
+        MediaStore.Images.Media.SIZE,
+        MediaStore.Images.Media.BUCKET_DISPLAY_NAME
+    )
+    context.contentResolver.query(
+        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+        projection,
+        null,
+        null,
+        "${MediaStore.Images.Media.DATE_ADDED} DESC"
+    )?.use { c ->
+        val idCol = c.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+        val nameCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
+        val sizeCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
+        val bucketCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+        while (c.moveToNext()) {
+            val id = c.getLong(idCol)
+            list.add(
+                PhotoItem(
+                    id = id,
+                    name = c.getString(nameCol) ?: "Photo",
+                    uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id),
+                    sizeBytes = c.getLong(sizeCol),
+                    bucketName = c.getString(bucketCol) ?: "Gallery"
+                )
+            )
+        }
+    }
+    return list
+}
+
+private fun loadScaledBitmap(context: Context, uri: Uri, maxDim: Int): Bitmap? {
+    return try {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        var sample = 1
+        while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) sample *= 2
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+    } catch (_: Exception) { null }
+}
+
+private fun applyBitmapAdjustments(
+    src: Bitmap,
+    brightness: Float,
+    contrast: Float,
+    saturation: Float,
+    rotationDeg: Float
+): Bitmap {
+    val satMatrix = ColorMatrix().apply { setSaturation(saturation) }
+    val scale = contrast
+    val translate = (-0.5f * scale + 0.5f) * 255f + brightness
+    val bcMatrix = ColorMatrix(
+        floatArrayOf(
+            scale, 0f, 0f, 0f, translate,
+            0f, scale, 0f, 0f, translate,
+            0f, 0f, scale, 0f, translate,
+            0f, 0f, 0f, 1f, 0f
+        )
+    )
+    satMatrix.postConcat(bcMatrix)
+
+    val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(out)
+    val paint = Paint().apply { colorFilter = ColorMatrixColorFilter(satMatrix) }
+    canvas.drawBitmap(src, 0f, 0f, paint)
+
+    if (rotationDeg == 0f) return out
+    val m = Matrix().apply { postRotate(rotationDeg) }
+    return Bitmap.createBitmap(out, 0, 0, out.width, out.height, m, true)
+}
+
+private fun saveBitmapToGallery(context: Context, bitmap: Bitmap, filename: String, relativePath: String): Boolean {
+    return try {
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, filename)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Images.Media.RELATIVE_PATH, relativePath)
+            }
+        }
+        val dest = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+        context.contentResolver.openOutputStream(dest)?.use { out ->
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+        }
+        true
+    } catch (_: Exception) { false }
+}
+
+private fun copyOrMovePhoto(context: Context, photo: PhotoItem, targetFolder: String, move: Boolean): Boolean {
+    return try {
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, if (move) photo.name else "copy_${photo.name}")
+            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Images.Media.RELATIVE_PATH, targetFolder)
+            }
+        }
+        val dest = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+        context.contentResolver.openInputStream(photo.uri)?.use { input ->
+            context.contentResolver.openOutputStream(dest)?.use { output ->
+                input.copyTo(output)
+            }
+        }
+        if (move) {
+            try { context.contentResolver.delete(photo.uri, null, null) } catch (_: Exception) { }
+        }
+        true
+    } catch (_: Exception) { false }
+}
+
+private fun findExactDuplicates(context: Context, photos: List<PhotoItem>): List<List<PhotoItem>> {
+    val bySize = photos.filter { it.sizeBytes > 0 }.groupBy { it.sizeBytes }.values.filter { it.size > 1 }
+    val groups = mutableListOf<List<PhotoItem>>()
+    for (sameSize in bySize) {
+        val byHash = mutableMapOf<String, MutableList<PhotoItem>>()
+        for (p in sameSize) {
+            val hash = try {
+                val md = MessageDigest.getInstance("MD5")
+                context.contentResolver.openInputStream(p.uri)?.use { stream ->
+                    val buf = ByteArray(8192)
+                    var read: Int
+                    while (stream.read(buf).also { read = it } != -1) {
+                        md.update(buf, 0, read)
+                    }
+                }
+                md.digest().joinToString("") { "%02x".format(it) }
+            } catch (_: Exception) { continue }
+            byHash.getOrPut(hash) { mutableListOf() }.add(p)
+        }
+        groups.addAll(byHash.values.filter { it.size > 1 })
+    }
+    return groups
 }
 
 private fun formatDuration(ms: Long): String {
