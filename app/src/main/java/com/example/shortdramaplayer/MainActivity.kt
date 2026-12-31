@@ -158,46 +158,4 @@ class MainActivity : ComponentActivity() {
         onEnterPip?.invoke()
     }
 
-    fun enterPipMode(isPortrait: Boolean) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val ratio = if (isPortrait) Rational(9, 16) else Rational(16, 9)
-            val params = PictureInPictureParams.Builder()
-                .setAspectRatio(ratio)
-                .build()
-            enterPictureInPictureMode(params)
-        }
-    }
-
-    fun setFullScreen(enabled: Boolean) {
-        currentFullScreen = enabled
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        val controller = WindowCompat.getInsetsController(window, window.decorView)
-        controller.systemBarsBehavior =
-            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        if (enabled) {
-            controller.hide(WindowInsetsCompat.Type.systemBars())
-        } else {
-            controller.show(WindowInsetsCompat.Type.systemBars())
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun ShortDramaApp(activity: MainActivity) {
-    val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("playback_prefs", Context.MODE_PRIVATE) }
-    val scope = rememberCoroutineScope()
-
-    var themeMode by remember { mutableStateOf(prefs.getString("theme_mode", "Dark") ?: "Dark") }
-    var accentIndex by remember { mutableIntStateOf(prefs.getInt("accent_idx", 0).coerceIn(0, AccentChoices.lastIndex)) }
-    val accentColor = AccentChoices[accentIndex].second
-    val bgColor = when (themeMode) {
-        "AMOLED" -> Color.Black
-        "Light" -> Color(0xFFF4F4F8)
-        else -> Color(0xFF0E0E14)
-    }
-    val cardColor = when (themeMode) {
-        "AMOLED" -> Color(0xFF121218)
-        "Light" -> Color.White
-        else -> Color(0xFF1A1A26)
+    fun enterPipMode(isPortrait: Boolean
